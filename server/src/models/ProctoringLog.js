@@ -2,11 +2,17 @@ const mongoose = require('mongoose');
 
 const proctoringLogSchema = new mongoose.Schema(
   {
-    attemptId: { type: mongoose.Schema.Types.ObjectId, ref: 'ExamAttempt', required: true, index: true },
+    examAttemptId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'ExamAttempt',
+      required: true,
+      index: true,
+    },
     applicationId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'CandidateApplication',
       required: true,
+      index: true,
     },
     eventType: {
       type: String,
@@ -14,18 +20,17 @@ const proctoringLogSchema = new mongoose.Schema(
         'fullscreen_exit',
         'tab_switch',
         'window_blur',
-        'copy_attempt',
-        'paste_attempt',
-        'cut_attempt',
-        'right_click',
+        'clipboard_or_shortcut',
+        'context_menu',
         'devtools_attempt',
         'split_screen',
-        'ai_overlay_detected',
+        'ai_extension_detected',
+        'webcam_snapshot',
       ],
       required: true,
     },
     details: { type: String, default: '' },
-    warningCount: { type: Number, default: 0 },
+    warningNumber: { type: Number, default: 0 },
     triggeredAutoSubmit: { type: Boolean, default: false },
     occurredAt: { type: Date, default: Date.now },
   },

@@ -5,16 +5,16 @@ const portfolioSchema = new mongoose.Schema(
     title: { type: String, required: true, trim: true },
     category: {
       type: String,
-      enum: ['Web App', 'Mobile App', 'AI & Automation', 'Cloud & DevOps'],
+      enum: ['Web Development', 'Mobile Apps', 'UI/UX Design', 'Cloud & DevOps', 'AI Solutions'],
       required: true,
     },
-    clientName: { type: String, trim: true },
+    clientName: { type: String, trim: true, default: '' },
     problemStatement: { type: String, required: true },
     solutionSummary: { type: String, required: true },
     techStack: [{ type: String, trim: true }],
     coverImage: { type: String, default: '' },
     liveUrl: { type: String, default: '' },
-    featured: { type: Boolean, default: false },
+    isFeatured: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

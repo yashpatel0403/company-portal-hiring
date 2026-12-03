@@ -2,15 +2,20 @@ const mongoose = require('mongoose');
 
 const mcqQuestionSchema = new mongoose.Schema(
   {
-    jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'JobPosting', required: true, index: true },
+    jobId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'JobPosting',
+      required: true,
+      index: true,
+    },
     questionText: { type: String, required: true, trim: true },
     options: {
       type: [String],
+      required: true,
       validate: {
         validator: (arr) => Array.isArray(arr) && arr.length === 4,
-        message: 'Each MCQ must have exactly 4 options',
+        message: 'Each MCQ must contain exactly 4 options (A, B, C, D)',
       },
-      required: true,
     },
     correctOptionIndex: { type: Number, required: true, min: 0, max: 3 },
     difficulty: { type: String, enum: ['medium'], default: 'medium' },
