@@ -1,29 +1,26 @@
 require('dotenv').config();
 const mongoose = require('mongoose');
-const connectDB = require('../config/db');
 const User = require('../models/User');
 
-const seedAdmin = async () => {
-  try {
-    await connectDB();
-    const email = (process.env.ADMIN_EMAIL || 'admin@novastack.in').toLowerCase();
-    const password = process.env.ADMIN_PASSWORD || 'Admin@12345';
-    const name = process.env.ADMIN_NAME || 'Super Admin';
+const run = async () => {
+  await mongoose.connect(process.env.MONGODB_URI);
 
-    const existing = await User.findOne({ email });
-    if (existing) {
-      console.log(`Admin already exists: ${email}`);
-    } else {
-      await User.create({ name, email, password, role: 'admin' });
-      console.log(`Admin created: ${email}`);
-    }
+  const email = (process.env.ADMIN_EMAIL || 'admin@novastack.in').toLowerCase();
+  const password = process.env.ADMIN_PASSWORD || 'Admin@12345';
+  const name = process.env.ADMIN_NAME || 'Super Admin';
 
-    await mongoose.connection.close();
-    process.exit(0);
-  } catch (error) {
-    console.error('Seed failed:', error.message);
-    process.exit(1);
+  let admin = await User.findOne({ email });
+  if (!admin) {
+    admin = await User.create({ name, email, password, role: 'admin' });
+    console.log('Seeded admin:', admin.email);
+  } else {
+    console.log('Admin already exists:', admin.email);
   }
+
+  await mongoose.disconnect();
 };
 
-seedAdmin();
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

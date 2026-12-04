@@ -2,10 +2,9 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
-const mongoose = require('mongoose');
-
 const authRoutes = require('./routes/authRoutes');
-const errorMiddleware = require('./middleware/errorMiddleware');
+const publicRoutes = require('./routes/publicRoutes');
+// const authRoutes = require('./routes/authRoutes'); // keep if you already have this
 
 const app = express();
 
@@ -20,22 +19,32 @@ app.use(express.json({ limit: '10mb' }));
 app.use(morgan('dev'));
 
 app.get('/api/health', (req, res) => {
-  const dbState = mongoose.connection.readyState === 1 ? 'connected' : 'disconnected';
   res.status(200).json({
+    success: true,
     status: 'ok',
-    db: dbState,
     timestamp: new Date().toISOString(),
   });
 });
 
+// Mount public routes
+app.use('/api', publicRoutes);
+
 app.use('/api/auth', authRoutes);
 
+// 404 handler for unknown routes
 app.use((req, res, next) => {
   const err = new Error(`Route not found: ${req.originalUrl}`);
   err.statusCode = 404;
   next(err);
 });
 
-app.use(errorMiddleware);
+// Centralized error-handling middleware
+app.use((err, req, res, next) => {
+  const statusCode = err.statusCode || 500;
+  res.status(statusCode).json({
+    success: false,
+    message: err.message || 'Internal Server Error',
+  });
+});
 
 module.exports = app;
