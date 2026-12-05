@@ -1,25 +1,25 @@
 const nodemailer = require('nodemailer');
 
-const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST || 'smtp.gmail.com',
-    port: Number(process.env.SMTP_PORT) || 587,
-    secure: false,
-    auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS,
-    },
-});
-
 const sendInquiryNotification = async (inquiry) => {
-    if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
-        console.warn('SMTP credentials missing; skipping inquiry email notification.');
+    const user = process.env.SMTP_USER;
+    const pass = process.env.SMTP_PASS;
+
+    if (!user || !pass) {
+        console.warn('SMTP_USER or SMTP_PASS missing in .env; skipping email.');
         return;
     }
 
+    const transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST || 'smtp.gmail.com',
+        port: Number(process.env.SMTP_PORT) || 587,
+        secure: false,
+        auth: { user, pass },
+    });
+
     const recipient = process.env.ADMIN_NOTIFICATION_EMAIL || 'patelyashd0407@gmail.com';
 
-    await transporter.sendMail({
-        from: `"NovaStack Portal" <${process.env.SMTP_USER}>`,
+    const info = await transporter.sendMail({
+        from: `"NovaStack Portal" <${user}>`,
         to: recipient,
         replyTo: inquiry.email,
         subject: `New Quote Inquiry: ${inquiry.serviceInterest} — ${inquiry.fullName}`,
@@ -31,13 +31,15 @@ const sendInquiryNotification = async (inquiry) => {
         <p><strong>Phone:</strong> ${inquiry.phone}</p>
         <p><strong>Company:</strong> ${inquiry.company || 'N/A'}</p>
         <p><strong>Service Interest:</strong> ${inquiry.serviceInterest}</p>
-        <p><strong>Estimated Budget:</strong> ${inquiry.estimatedBudget || inquiry.budgetRange || 'Not specified'}</p>
+        <p><strong>Estimated Budget:</strong> ${inquiry.estimatedBudget || 'Not specified'}</p>
         <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;" />
         <p><strong>Project Details:</strong></p>
-        <p style="white-space: pre-line;">${inquiry.projectDetails || inquiry.message}</p>
+        <p style="white-space: pre-line;">${inquiry.projectDetails}</p>
       </div>
     `,
     });
+
+    console.log('Inquiry email sent:', info.messageId);
 };
 
-module.exports = { transporter, sendInquiryNotification };
+module.exports = { sendInquiryNotification };
