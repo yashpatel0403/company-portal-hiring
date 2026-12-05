@@ -2,7 +2,9 @@ import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import PublicLayout from './layouts/PublicLayout';
 import HomePage from './pages/public/HomePage';
 import ServicesPage from './pages/public/ServicesPage';
+import PortfolioPage from './pages/public/PortfolioPage';
 import AboutPage from './pages/public/AboutPage';
+import ContactPage from './pages/public/ContactPage';
 import ProtectedRoute from './components/ProtectedRoute';
 import AdminLayout from './layouts/AdminLayout';
 import AdminLogin from './pages/admin/AdminLogin';
@@ -29,33 +31,17 @@ export default function App() {
         <Route element={<PublicLayout />}>
           <Route path="/" element={<HomePage />} />
           <Route path="/services" element={<ServicesPage />} />
+          <Route path="/portfolio" element={<PortfolioPage />} />
           <Route path="/about" element={<AboutPage />} />
+          <Route path="/contact" element={<ContactPage />} />
 
-          {/* Placeholder routes until Day 4 / Hiring pages are built */}
-          <Route
-            path="/portfolio"
-            element={
-              <PagePlaceholder
-                title="Portfolio & Case Studies"
-                subtitle="Filterable gallery of delivered client projects and case studies."
-              />
-            }
-          />
+          {/* Placeholder route until Hiring page is built */}
           <Route
             path="/hiring"
             element={
               <PagePlaceholder
                 title="Hiring & Assessments"
                 subtitle="Open positions, 1-hour interview slots (9:00 AM – 5:00 PM), and 25-MCQ screening."
-              />
-            }
-          />
-          <Route
-            path="/contact"
-            element={
-              <PagePlaceholder
-                title="Contact / Get a Quote"
-                subtitle="Submit your project requirements to request an estimate."
               />
             }
           />
