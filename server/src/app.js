@@ -4,7 +4,7 @@ const helmet = require('helmet');
 const morgan = require('morgan');
 const authRoutes = require('./routes/authRoutes');
 const publicRoutes = require('./routes/publicRoutes');
-// const authRoutes = require('./routes/authRoutes'); // keep if you already have this
+const adminRoutes = require('./routes/adminRoutes');
 
 const app = express();
 
@@ -30,6 +30,9 @@ app.get('/api/health', (req, res) => {
 app.use('/api', publicRoutes);
 
 app.use('/api/auth', authRoutes);
+
+//Admin
+app.use('/api/admin', adminRoutes);
 
 // 404 handler for unknown routes
 app.use((req, res, next) => {
