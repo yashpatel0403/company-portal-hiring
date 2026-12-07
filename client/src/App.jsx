@@ -1,20 +1,21 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
+
 import PublicLayout from './layouts/PublicLayout';
 import HomePage from './pages/public/HomePage';
 import ServicesPage from './pages/public/ServicesPage';
 import PortfolioPage from './pages/public/PortfolioPage';
 import AboutPage from './pages/public/AboutPage';
 import ContactPage from './pages/public/ContactPage';
+import HiringPage from './pages/public/HiringPage';
 import ProtectedRoute from './components/ProtectedRoute';
-import AdminLayout from './layouts/AdminLayout';
 import AdminLogin from './pages/admin/AdminLogin';
 import AdminDashboard from './pages/admin/AdminDashboard';
 
 function PagePlaceholder({ title, subtitle }) {
   return (
-    <section className="max-w-6xl mx-auto px-4 sm:px-6 py-14">
-      <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-2">
-        <span className="text-xs font-semibold uppercase tracking-wider text-[#2563EB]">
+    <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
+      <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-6">
+        <span className="text-xs font-semibold tracking-wider text-[#2563EB] uppercase">
           Public Portal
         </span>
         <h2 className="text-2xl font-bold text-slate-950">{title}</h2>
@@ -28,31 +29,26 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
+        {/* Public Routes */}
         <Route element={<PublicLayout />}>
           <Route path="/" element={<HomePage />} />
           <Route path="/services" element={<ServicesPage />} />
           <Route path="/portfolio" element={<PortfolioPage />} />
           <Route path="/about" element={<AboutPage />} />
           <Route path="/contact" element={<ContactPage />} />
-
-          {/* Placeholder route until Hiring page is built */}
-          <Route
-            path="/hiring"
-            element={
-              <PagePlaceholder
-                title="Hiring & Assessments"
-                subtitle="Open positions, 1-hour interview slots (9:00 AM – 5:00 PM), and 25-MCQ screening."
-              />
-            }
-          />
+          <Route path="/hiring" element={<HiringPage />} />
         </Route>
 
+        {/* Admin Login */}
         <Route path="/admin/login" element={<AdminLogin />} />
 
+        {/* Protected Admin Routes (No PublicLayout) */}
         <Route element={<ProtectedRoute />}>
-          <Route path="/admin" element={<AdminLayout />}>
-            <Route index element={<AdminDashboard />} />
-          </Route>
+          <Route path="/admin" element={<AdminDashboard initialTab="overview" />} />
+          <Route path="/admin/services" element={<AdminDashboard initialTab="services" />} />
+          <Route path="/admin/portfolio" element={<AdminDashboard initialTab="portfolio" />} />
+          <Route path="/admin/jobs" element={<AdminDashboard initialTab="jobs" />} />
+          <Route path="/admin/inquiries" element={<AdminDashboard initialTab="inquiries" />} />
         </Route>
       </Routes>
     </BrowserRouter>

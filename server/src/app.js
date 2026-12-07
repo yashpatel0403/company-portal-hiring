@@ -5,6 +5,7 @@ const morgan = require('morgan');
 const authRoutes = require('./routes/authRoutes');
 const publicRoutes = require('./routes/publicRoutes');
 const adminRoutes = require('./routes/adminRoutes');
+const { publicJobRouter, adminJobRouter } = require('./routes/jobRoutes');
 
 const app = express();
 
@@ -28,11 +29,12 @@ app.get('/api/health', (req, res) => {
 
 // Mount public routes
 app.use('/api', publicRoutes);
-
 app.use('/api/auth', authRoutes);
+app.use('/api/jobs', publicJobRouter);
 
-//Admin
+//Admin routes
 app.use('/api/admin', adminRoutes);
+app.use('/api/admin/jobs', adminJobRouter);
 
 // 404 handler for unknown routes
 app.use((req, res, next) => {
