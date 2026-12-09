@@ -8,18 +8,39 @@ const mcqQuestionSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
-    questionText: { type: String, required: true, trim: true },
+    questionText: {
+      type: String,
+      required: true,
+      trim: true,
+    },
     options: {
       type: [String],
       required: true,
       validate: {
         validator: (arr) => Array.isArray(arr) && arr.length === 4,
-        message: 'Each MCQ must contain exactly 4 options (A, B, C, D)',
+        message: 'Each MCQ must have exactly 4 options.',
       },
     },
-    correctOptionIndex: { type: Number, required: true, min: 0, max: 3 },
-    difficulty: { type: String, enum: ['medium'], default: 'medium' },
-    source: { type: String, enum: ['ai_generated', 'manual'], default: 'ai_generated' },
+    correctOption: {
+      type: String,
+      enum: ['A', 'B', 'C', 'D'],
+      required: true,
+    },
+    difficulty: {
+      type: String,
+      enum: ['easy', 'medium', 'hard'],
+      default: 'medium',
+    },
+    topic: {
+      type: String,
+      trim: true,
+      default: 'General',
+    },
+    source: {
+      type: String,
+      enum: ['ai', 'manual'],
+      default: 'ai',
+    },
   },
   { timestamps: true }
 );

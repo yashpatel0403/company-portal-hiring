@@ -5,6 +5,7 @@ const links = [
   { to: '/admin', label: 'Dashboard', end: true },
   { to: '/admin/crud', label: 'Services & Portfolio' },
   { to: '/admin/hiring', label: 'Hiring & 25-MCQ' },
+  { to: '/admin/candidates', label: 'Candidate Records' },
   { to: '/admin/inquiries', label: 'Client Inquiries' },
 ];
 
