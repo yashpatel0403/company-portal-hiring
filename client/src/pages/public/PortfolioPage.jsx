@@ -12,61 +12,10 @@ const CATEGORIES = [
     'AI Solutions',
 ];
 
-const FALLBACK_PROJECTS = [
-    {
-        _id: 'p1',
-        title: 'FinLedger Multi-Tenant Billing Portal',
-        category: 'Web Development',
-        clientName: 'FinLedger Systems',
-        problemStatement:
-            'Manual invoice reconciliation and delayed client reporting slowed monthly finance close across three regional offices.',
-        solutionSummary:
-            'Built a role-based web portal with automated ledger exports, audit trails, and real-time payment status tracking.',
-        techStack: ['React', 'Node.js', 'Express', 'MongoDB'],
-        liveUrl: 'https://example.com/finledger',
-    },
-    {
-        _id: 'p2',
-        title: 'CarePulse Field Nurse Companion',
-        category: 'Mobile Apps',
-        clientName: 'CarePulse Health',
-        problemStatement:
-            'Home-care coordinators lost visit notes when working inside low-connectivity buildings.',
-        solutionSummary:
-            'Shipped a mobile workflow with local draft caching, automatic background sync, and structured care checklists.',
-        techStack: ['React Native', 'Expo', 'REST APIs', 'Tailwind'],
-        liveUrl: 'https://example.com/carepulse',
-    },
-    {
-        _id: 'p3',
-        title: 'HireScreen Structured Assessment Engine',
-        category: 'AI Solutions',
-        clientName: 'NovaStack Talent Ops',
-        problemStatement:
-            'Early technical screening required manual question authoring, ad-hoc interview scheduling, and spreadsheet tracking.',
-        solutionSummary:
-            'Integrated role-tailored MCQ generation, 9:00 AM – 5:00 PM slot locking, 45-minute timers, and proctoring event logs.',
-        techStack: ['React', 'Node.js', 'MongoDB', 'Gemini API'],
-        liveUrl: 'https://example.com/hirescreen',
-    },
-    {
-        _id: 'p4',
-        title: 'CloudGrid Zero-Downtime Release Pipeline',
-        category: 'Cloud & DevOps',
-        clientName: 'CloudGrid Commerce',
-        problemStatement:
-            'Manual server deployments caused occasional downtime and configuration drift between staging and production.',
-        solutionSummary:
-            'Standardized environment templates, automated build checks, and health-monitored rollouts with fast rollback support.',
-        techStack: ['Docker', 'CI/CD', 'Nginx', 'Monitoring'],
-        liveUrl: '',
-    },
-];
-
 export default function PortfolioPage() {
-    const [projects, setProjects] = useState(FALLBACK_PROJECTS);
+    const [projects, setProjects] = useState([]);
     const [selectedCategory, setSelectedCategory] = useState('All');
-    const [loading, setLoading] = useState(false);
+    const [loading, setLoading] = useState(true);
 
     useEffect(() => {
         let active = true;
@@ -78,27 +27,11 @@ export default function PortfolioPage() {
             .get('/portfolio', { params })
             .then((res) => {
                 if (!active) return;
-                const apiItems = res.data?.data;
-                if (Array.isArray(apiItems) && apiItems.length > 0) {
-                    setProjects(apiItems);
-                } else if (selectedCategory === 'All') {
-                    setProjects(FALLBACK_PROJECTS);
-                } else {
-                    const filteredFallback = FALLBACK_PROJECTS.filter(
-                        (item) => item.category === selectedCategory
-                    );
-                    setProjects(filteredFallback);
-                }
+                const apiItems = Array.isArray(res.data?.data) ? res.data.data : [];
+                setProjects(apiItems);
             })
             .catch(() => {
-                if (!active) return;
-                if (selectedCategory === 'All') {
-                    setProjects(FALLBACK_PROJECTS);
-                } else {
-                    setProjects(
-                        FALLBACK_PROJECTS.filter((item) => item.category === selectedCategory)
-                    );
-                }
+                if (active) setProjects([]);
             })
             .finally(() => {
                 if (active) setLoading(false);
@@ -125,7 +58,6 @@ export default function PortfolioPage() {
                 </p>
             </div>
 
-            {/* Category Filter Bar */}
             <div className="flex flex-wrap gap-2">
                 {CATEGORIES.map((category) => (
                     <button
@@ -142,7 +74,6 @@ export default function PortfolioPage() {
                 ))}
             </div>
 
-            {/* Case Study Cards */}
             {loading ? (
                 <div className="grid md:grid-cols-2 gap-6">
                     {[1, 2].map((n) => (
@@ -155,10 +86,10 @@ export default function PortfolioPage() {
             ) : projects.length === 0 ? (
                 <div className="rounded-xl border border-slate-200 bg-white p-10 text-center space-y-3">
                     <p className="text-base font-bold text-slate-900">
-                        No case studies in &ldquo;{selectedCategory}&rdquo; yet
+                        No case studies published{selectedCategory !== 'All' ? ` in "${selectedCategory}"` : ''} yet
                     </p>
                     <p className="text-sm text-slate-600">
-                        Switch categories or reach out to discuss a custom project in this area.
+                        Portfolio projects added in the Admin panel will appear here automatically.
                     </p>
                 </div>
             ) : (

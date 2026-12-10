@@ -3,6 +3,7 @@ import api from '../../api/axios';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 const SESSION_STORAGE_KEY = 'novastack_screening_session_v1';
+const CANDIDATE_AUTH_KEY = 'novastack_candidate_auth_v1';
 const DEFAULT_SLOTS = [
     '09:00 AM - 10:00 AM',
     '10:00 AM - 11:00 AM',
@@ -35,10 +36,89 @@ function getFileServerBaseUrl() {
     return base.replace(/\/api\/?$/, '');
 }
 
+function parseSlotWindow(dateStr, slotLabel) {
+    if (!dateStr || !slotLabel || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        return null;
+    }
+    const parts = slotLabel.split(' - ');
+    if (parts.length !== 2) return null;
+
+    const toDateWith12h = (time12h) => {
+        const match = time12h.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+        if (!match) return null;
+        let hours = Number(match[1]);
+        const minutes = Number(match[2]);
+        const meridian = match[3].toUpperCase();
+        if (meridian === 'PM' && hours !== 12) hours += 12;
+        if (meridian === 'AM' && hours === 12) hours = 0;
+
+        const [y, m, d] = dateStr.split('-').map(Number);
+        return new Date(y, m - 1, d, hours, minutes, 0, 0);
+    };
+
+    const start = toDateWith12h(parts[0]);
+    const end = toDateWith12h(parts[1]);
+    if (!start || !end) return null;
+    return { start, end };
+}
+
+function getSlotWindowStatus(dateStr, slotLabel, nowMs = Date.now()) {
+    const win = parseSlotWindow(dateStr, slotLabel);
+    if (!win) {
+        return { allowed: false, state: 'invalid', message: 'Invalid slot schedule.' };
+    }
+    if (nowMs < win.start.getTime()) {
+        return {
+            allowed: false,
+            state: 'upcoming',
+            start: win.start,
+            end: win.end,
+            message: `Your slot starts on ${dateStr} at ${win.start.toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+            })}. You can only take the exam during your booked 1-hour slot window.`,
+        };
+    }
+    if (nowMs > win.end.getTime()) {
+        return {
+            allowed: false,
+            state: 'expired',
+            start: win.start,
+            end: win.end,
+            message: `Your booked slot window (${slotLabel} on ${dateStr}) has ended. Please book a new slot to take the exam.`,
+        };
+    }
+    return {
+        allowed: true,
+        state: 'active',
+        start: win.start,
+        end: win.end,
+        message: `Slot window active (${slotLabel} on ${dateStr}). You may begin your exam now.`,
+    };
+}
+
 export default function HiringPage() {
     const [jobs, setJobs] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
+
+    // Candidate Login / Account state (Email + Password)
+    const [candidateAccount, setCandidateAccount] = useState(() => {
+        try {
+            const raw = localStorage.getItem(CANDIDATE_AUTH_KEY);
+            return raw ? JSON.parse(raw) : null;
+        } catch {
+            return null;
+        }
+    });
+    const [authModalOpen, setAuthModalOpen] = useState(false);
+    const [authMode, setAuthMode] = useState('login');
+    const [authName, setAuthName] = useState('');
+    const [authEmail, setAuthEmail] = useState('');
+    const [authPassword, setAuthPassword] = useState('');
+    const [authLoading, setAuthLoading] = useState(false);
+    const [authError, setAuthError] = useState('');
+    const [pendingSetupJobAfterLogin, setPendingSetupJobAfterLogin] = useState(null);
 
     // Step 1: Role details modal
     const [selectedJob, setSelectedJob] = useState(null);
@@ -58,13 +138,16 @@ export default function HiringPage() {
     const [verifyingOtp, setVerifyingOtp] = useState(false);
     const [otpNotice, setOtpNotice] = useState('');
 
-    // Slot state
+    // Slot state & booked slot confirmation gate
     const [slotDate, setSlotDate] = useState(getTodayDateString);
     const [slots, setSlots] = useState(
         DEFAULT_SLOTS.map((slotLabel) => ({ slotLabel, booked: false }))
     );
     const [selectedSlot, setSelectedSlot] = useState('09:00 AM - 10:00 AM');
     const [loadingSlots, setLoadingSlots] = useState(false);
+    const [bookingSlotOnly, setBookingSlotOnly] = useState(false);
+    const [bookedSlotGate, setBookedSlotGate] = useState(null);
+    const [clockNow, setClockNow] = useState(() => Date.now());
     const [startingExam, setStartingExam] = useState(false);
     const [setupError, setSetupError] = useState('');
 
@@ -78,14 +161,17 @@ export default function HiringPage() {
     const [examResult, setExamResult] = useState(null);
     const [examError, setExamError] = useState('');
 
-    // Confirm completion modal
     const [confirmFinishOpen, setConfirmFinishOpen] = useState(false);
 
-    // Proctoring state
     const [isFullscreen, setIsFullscreen] = useState(false);
     const [warningBanner, setWarningBanner] = useState('');
     const [warningCount, setWarningCount] = useState(0);
     const lastViolationAtRef = useRef(0);
+
+    useEffect(() => {
+        const id = setInterval(() => setClockNow(Date.now()), 5000);
+        return () => clearInterval(id);
+    }, []);
 
     const fetchPublicJobs = useCallback(async () => {
         setLoading(true);
@@ -94,11 +180,15 @@ export default function HiringPage() {
             const res = await api.get('/jobs');
             const list = Array.isArray(res.data?.data) ? res.data.data : [];
             setJobs(
-                list.filter((job) => (job.isActive !== undefined ? Boolean(job.isActive) : true))
+                list.filter((job) =>
+                    job.isActive !== undefined ? Boolean(job.isActive) : true
+                )
             );
         } catch (err) {
             setError(
-                err?.response?.data?.message || err?.message || 'Failed to load job openings.'
+                err?.response?.data?.message ||
+                err?.message ||
+                'Failed to load job openings.'
             );
         } finally {
             setLoading(false);
@@ -109,7 +199,6 @@ export default function HiringPage() {
         fetchPublicJobs();
     }, [fetchPublicJobs]);
 
-    // Restore active exam session on page refresh if still unexpired
     useEffect(() => {
         try {
             const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
@@ -135,7 +224,6 @@ export default function HiringPage() {
         }
     }, []);
 
-    // Persist active exam answers & navigation state in sessionStorage
     useEffect(() => {
         if (!session) {
             sessionStorage.removeItem(SESSION_STORAGE_KEY);
@@ -180,24 +268,105 @@ export default function HiringPage() {
         }
     }, []);
 
-    const handleOpenSetup = (job) => {
+    const openSetupModalDirect = useCallback(
+        (job, accountObj) => {
+            setSelectedJob(null);
+            setSetupJob(job);
+            setBookedSlotGate(null);
+            setSetupError('');
+            setOtpInput('');
+            setOtpSent(false);
+            setOtpVerified(false);
+            setOtpNotice(
+                accountObj?.email
+                    ? `Signed in as ${accountObj.email}. Click "Send OTP" to verify your email for this slot.`
+                    : ''
+            );
+            setCandidateName(accountObj?.name || '');
+            setCandidateEmail(accountObj?.email || '');
+            setCandidatePhone('');
+            setResumeFile(null);
+            const today = getTodayDateString();
+            setSlotDate(today);
+            loadSlotsForDate(job._id, today);
+        },
+        [loadSlotsForDate]
+    );
+
+    const handleRequestScreeningSetup = (job) => {
         setSelectedJob(null);
-        setSetupJob(job);
-        setSetupError('');
-        setOtpInput('');
-        setOtpSent(false);
-        setOtpVerified(false);
-        setOtpNotice('');
-        setResumeFile(null);
-        const today = getTodayDateString();
-        setSlotDate(today);
-        loadSlotsForDate(job._id, today);
+        if (candidateAccount?.email) {
+            openSetupModalDirect(job, candidateAccount);
+            return;
+        }
+        setPendingSetupJobAfterLogin(job);
+        setAuthMode('login');
+        setAuthError('');
+        setAuthModalOpen(true);
+    };
+
+    const handleCandidateAuthSubmit = async (e) => {
+        e.preventDefault();
+        setAuthError('');
+        setAuthLoading(true);
+        try {
+            const endpoint =
+                authMode === 'register'
+                    ? '/screening/candidate/register'
+                    : '/screening/candidate/login';
+            const payload =
+                authMode === 'register'
+                    ? {
+                        name: authName.trim(),
+                        email: authEmail.trim().toLowerCase(),
+                        password: authPassword,
+                    }
+                    : {
+                        email: authEmail.trim().toLowerCase(),
+                        password: authPassword,
+                    };
+
+            const res = await api.post(endpoint, payload);
+            const userObj = res.data?.user || {
+                name: authName.trim() || authEmail.trim().split('@')[0],
+                email: authEmail.trim().toLowerCase(),
+            };
+            if (res.data?.token) {
+                localStorage.setItem('candidateToken', res.data.token);
+            }
+            localStorage.setItem(CANDIDATE_AUTH_KEY, JSON.stringify(userObj));
+            setCandidateAccount(userObj);
+            setAuthModalOpen(false);
+            setAuthPassword('');
+
+            const targetJob = pendingSetupJobAfterLogin;
+            setPendingSetupJobAfterLogin(null);
+            if (targetJob) {
+                openSetupModalDirect(targetJob, userObj);
+            }
+        } catch (err) {
+            setAuthError(
+                err?.response?.data?.message ||
+                err?.message ||
+                'Candidate authentication failed. Check email and password.'
+            );
+        } finally {
+            setAuthLoading(false);
+        }
+    };
+
+    const handleCandidateLogout = () => {
+        localStorage.removeItem(CANDIDATE_AUTH_KEY);
+        localStorage.removeItem('candidateToken');
+        setCandidateAccount(null);
+        setBookedSlotGate(null);
     };
 
     const handleEmailChange = (val) => {
         setCandidateEmail(val);
         setOtpVerified(false);
         setOtpSent(false);
+        setOtpInput('');
         setOtpNotice('');
     };
 
@@ -215,6 +384,8 @@ export default function HiringPage() {
                 jobTitle: setupJob?.title || '',
             });
             setOtpSent(true);
+            setOtpVerified(false);
+            setOtpInput('');
             const devInfo = res.data?.devOtp ? ` (Dev OTP: ${res.data.devOtp})` : '';
             setOtpNotice(`${res.data?.message || 'OTP sent to your email.'}${devInfo}`);
         } catch (err) {
@@ -240,6 +411,7 @@ export default function HiringPage() {
             });
             if (res.data?.verified) {
                 setOtpVerified(true);
+                setOtpSent(false);
                 setOtpNotice('Email verified.');
             }
         } catch (err) {
@@ -255,6 +427,66 @@ export default function HiringPage() {
         setSlotDate(nextDate);
         if (setupJob?._id) {
             loadSlotsForDate(setupJob._id, nextDate);
+        }
+    };
+
+    const handleBookSlot = async (e) => {
+        e.preventDefault();
+        if (!setupJob) return;
+
+        if (!candidateAccount?.email) {
+            setSetupError('Please sign in as a candidate first.');
+            return;
+        }
+        if (!candidateName.trim() || !candidateEmail.trim()) {
+            setSetupError('Please enter your full name and email.');
+            return;
+        }
+        if (!otpVerified) {
+            setSetupError('Please verify your email address using OTP before booking a slot.');
+            return;
+        }
+
+        setBookingSlotOnly(true);
+        setSetupError('');
+        try {
+            const formData = new FormData();
+            formData.append('jobId', setupJob._id);
+            formData.append('candidateName', candidateName.trim());
+            formData.append('candidateEmail', candidateEmail.trim().toLowerCase());
+            formData.append('candidatePhone', candidatePhone.trim());
+            formData.append('slotDate', slotDate);
+            formData.append('slotLabel', selectedSlot);
+            if (resumeFile) {
+                formData.append('resume', resumeFile);
+            }
+
+            const res = await api.post('/screening/book-slot', formData, {
+                headers: { 'Content-Type': 'multipart/form-data' },
+            });
+
+            const bookingData = res.data?.data || {};
+            setBookedSlotGate({
+                job: setupJob,
+                jobId: setupJob._id,
+                jobTitle: setupJob.title,
+                candidateName: candidateName.trim(),
+                candidateEmail: candidateEmail.trim().toLowerCase(),
+                candidatePhone: candidatePhone.trim(),
+                resumeUrl: bookingData.resumeUrl || '',
+                slotDate,
+                slotLabel: selectedSlot,
+                attemptId: bookingData.attemptId || null,
+            });
+            await loadSlotsForDate(setupJob._id, slotDate);
+        } catch (err) {
+            setSetupError(
+                err?.response?.data?.message ||
+                err?.message ||
+                'Failed to book interview slot.'
+            );
+        } finally {
+            setBookingSlotOnly(false);
         }
     };
 
@@ -293,12 +525,21 @@ export default function HiringPage() {
         }
     };
 
-    const handleStartScreening = async (e) => {
-        e.preventDefault();
-        if (!setupJob) return;
+    const activeBookingGate = useMemo(() => {
+        if (!bookedSlotGate) return null;
+        const windowCheck = getSlotWindowStatus(
+            bookedSlotGate.slotDate,
+            bookedSlotGate.slotLabel,
+            clockNow
+        );
+        return { ...bookedSlotGate, windowCheck };
+    }, [bookedSlotGate, clockNow]);
 
-        if (!otpVerified) {
-            setSetupError('Please verify your email address using OTP before starting.');
+    const handleBeginExamInSlot = async () => {
+        if (!activeBookingGate) return;
+
+        if (!activeBookingGate.windowCheck.allowed) {
+            setSetupError(activeBookingGate.windowCheck.message);
             return;
         }
 
@@ -307,19 +548,15 @@ export default function HiringPage() {
         try {
             await requestExamFullscreen();
 
-            const formData = new FormData();
-            formData.append('jobId', setupJob._id);
-            formData.append('candidateName', candidateName.trim());
-            formData.append('candidateEmail', candidateEmail.trim());
-            formData.append('candidatePhone', candidatePhone.trim());
-            formData.append('slotDate', slotDate);
-            formData.append('slotLabel', selectedSlot);
-            if (resumeFile) {
-                formData.append('resume', resumeFile);
-            }
-
-            const res = await api.post('/screening/start', formData, {
-                headers: { 'Content-Type': 'multipart/form-data' },
+            const res = await api.post('/screening/start', {
+                jobId: activeBookingGate.jobId,
+                attemptId: activeBookingGate.attemptId || undefined,
+                candidateName: activeBookingGate.candidateName,
+                candidateEmail: activeBookingGate.candidateEmail,
+                candidatePhone: activeBookingGate.candidatePhone,
+                resumeUrl: activeBookingGate.resumeUrl,
+                slotDate: activeBookingGate.slotDate,
+                slotLabel: activeBookingGate.slotLabel,
             });
 
             const data = res.data?.data;
@@ -338,13 +575,14 @@ export default function HiringPage() {
             setWarningBanner('');
             setWarningCount(0);
             setConfirmFinishOpen(false);
+            setBookedSlotGate(null);
             setSetupJob(null);
             setIsFullscreen(Boolean(document.fullscreenElement));
         } catch (err) {
             setSetupError(
                 err?.response?.data?.message ||
                 err?.message ||
-                'Failed to generate questions and start screening.'
+                'Failed to start exam. Ensure you are within your booked slot window.'
             );
         } finally {
             setStartingExam(false);
@@ -411,7 +649,6 @@ export default function HiringPage() {
         [session, examResult, submittingExam, warningCount, handleSubmitExam]
     );
 
-    // Timer synced to backend expiresAt
     useEffect(() => {
         if (!session || examResult) return;
 
@@ -429,7 +666,6 @@ export default function HiringPage() {
         return () => clearInterval(intervalId);
     }, [session, examResult, handleSubmitExam]);
 
-    // Proctoring listeners active only during live exam
     useEffect(() => {
         if (!session || examResult) return;
 
@@ -462,7 +698,8 @@ export default function HiringPage() {
 
         const handleResizeSplitScreen = () => {
             if (document.fullscreenElement) return;
-            const widthRatio = window.innerWidth / (window.screen?.availWidth || window.innerWidth);
+            const widthRatio =
+                window.innerWidth / (window.screen?.availWidth || window.innerWidth);
             const heightRatio =
                 window.innerHeight / (window.screen?.availHeight || window.innerHeight);
             if (widthRatio < 0.78 || heightRatio < 0.72) {
@@ -538,7 +775,10 @@ export default function HiringPage() {
 
     const goToQuestion = (nextIndex) => {
         if (!session) return;
-        const bounded = Math.min(Math.max(nextIndex, 0), session.questions.length - 1);
+        const bounded = Math.min(
+            Math.max(nextIndex, 0),
+            session.questions.length - 1
+        );
         setCurrentIdx(bounded);
         setVisitedIndices((prev) => {
             const copy = new Set(prev);
@@ -619,7 +859,6 @@ export default function HiringPage() {
         );
     };
 
-    // --- ACTIVE PROCTORED SCREENING VIEW ---
     if (session) {
         const questions = session.questions || [];
         const currentQuestion = questions[currentIdx];
@@ -631,11 +870,13 @@ export default function HiringPage() {
                     <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-xs space-y-5">
                         <span
                             className={`inline-block rounded-full px-3 py-1 text-xs font-semibold uppercase ${examResult.passed
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-amber-100 text-amber-800'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
                                 }`}
                         >
-                            {examResult.passed ? 'Shortlisted for Next Round' : 'Screening Completed'}
+                            {examResult.passed
+                                ? 'Shortlisted for Next Round'
+                                : 'Screening Completed'}
                         </span>
 
                         <h1 className="text-3xl font-bold text-slate-950">
@@ -646,14 +887,17 @@ export default function HiringPage() {
 
                         <div className="rounded-xl bg-slate-50 p-4 text-sm text-slate-700 space-y-1">
                             <p>
-                                Candidate: <strong>{session.candidateName}</strong> ({session.candidateEmail})
+                                Candidate: <strong>{session.candidateName}</strong> (
+                                {session.candidateEmail})
                             </p>
                             <p>
                                 Role: <strong>{session.jobTitle}</strong> · Cutoff:{' '}
-                                <strong>{examResult.passingScore}</strong> / {examResult.totalQuestions}
+                                <strong>{examResult.passingScore}</strong> /{' '}
+                                {examResult.totalQuestions}
                             </p>
                             <p>
-                                Proctoring Warnings Logged: <strong>{examResult.warningCount ?? 0}</strong>
+                                Proctoring Warnings Logged:{' '}
+                                <strong>{examResult.warningCount ?? 0}</strong>
                             </p>
                             {session.resumeUrl && (
                                 <p>
@@ -689,9 +933,12 @@ export default function HiringPage() {
                 <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-6 py-4 shadow-xs">
                     <div>
                         <p className="text-xs font-semibold tracking-wider text-blue-600 uppercase">
-                            Proctored Assessment · {session.candidateName} · {session.bookedSlot?.slotLabel}
+                            Proctored Assessment · {session.candidateName} ·{' '}
+                            {session.bookedSlot?.slotLabel}
                         </p>
-                        <h1 className="text-xl font-bold text-slate-950">{session.jobTitle}</h1>
+                        <h1 className="text-xl font-bold text-slate-950">
+                            {session.jobTitle}
+                        </h1>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-4">
@@ -777,14 +1024,14 @@ export default function HiringPage() {
                                             type="button"
                                             onClick={() => handleSelectOption(currentIdx, letter)}
                                             className={`flex w-full items-start gap-3 rounded-xl border p-4 text-left text-sm transition ${isPicked
-                                                ? 'border-blue-600 bg-blue-50 font-medium text-blue-950'
-                                                : 'border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50'
+                                                    ? 'border-blue-600 bg-blue-50 font-medium text-blue-950'
+                                                    : 'border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50'
                                                 }`}
                                         >
                                             <span
                                                 className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs font-bold ${isPicked
-                                                    ? 'bg-blue-600 text-white'
-                                                    : 'bg-slate-100 text-slate-700'
+                                                        ? 'bg-blue-600 text-white'
+                                                        : 'bg-slate-100 text-slate-700'
                                                     }`}
                                             >
                                                 {letter}
@@ -839,12 +1086,14 @@ export default function HiringPage() {
                                 const isVisited = visitedIndices.has(idx);
                                 const isCurrent = currentIdx === idx;
 
-                                let paletteStyle = 'border-slate-200 bg-slate-50 text-slate-700';
+                                let paletteStyle =
+                                    'border-slate-200 bg-slate-50 text-slate-700';
                                 if (isAnswered) {
                                     paletteStyle =
                                         'border-emerald-300 bg-emerald-100 text-emerald-900 font-semibold';
                                 } else if (isVisited) {
-                                    paletteStyle = 'border-rose-300 bg-rose-100 text-rose-900 font-medium';
+                                    paletteStyle =
+                                        'border-rose-300 bg-rose-100 text-rose-900 font-medium';
                                 }
 
                                 return (
@@ -886,8 +1135,9 @@ export default function HiringPage() {
                             </h3>
                             <p className="text-sm text-slate-600">
                                 You have answered <strong>{answeredCount}</strong> out of{' '}
-                                <strong>{questions.length}</strong> questions ({questions.length - answeredCount}{' '}
-                                unanswered). Once submitted, your answers cannot be changed.
+                                <strong>{questions.length}</strong> questions (
+                                {questions.length - answeredCount} unanswered). Once submitted,
+                                your answers cannot be changed.
                             </p>
 
                             <div className="flex justify-end gap-3 pt-2">
@@ -915,7 +1165,6 @@ export default function HiringPage() {
         );
     }
 
-    // --- PUBLIC JOB OPENINGS LIST ---
     return (
         <section className="mx-auto max-w-6xl px-4 py-12 sm:px-6">
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
@@ -928,16 +1177,47 @@ export default function HiringPage() {
                             Hiring &amp; Assessments
                         </h1>
                         <p className="max-w-2xl text-sm text-slate-600">
-                            Open positions, 1-hour interview slots (9:00 AM – 5:00 PM), and proctored MCQ screening.
+                            Sign in with your candidate email &amp; password, book a 1-hour
+                            slot (9:00 AM – 5:00 PM), and take your screening exam during your
+                            booked slot window.
                         </p>
                     </div>
-                    <button
-                        type="button"
-                        onClick={fetchPublicJobs}
-                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-                    >
-                        Refresh Openings
-                    </button>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                        {candidateAccount ? (
+                            <>
+                                <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900">
+                                    Candidate: <strong>{candidateAccount.email}</strong>
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={handleCandidateLogout}
+                                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                    Sign Out
+                                </button>
+                            </>
+                        ) : (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setAuthMode('login');
+                                    setAuthError('');
+                                    setAuthModalOpen(true);
+                                }}
+                                className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                            >
+                                Candidate Login
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={fetchPublicJobs}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                        >
+                            Refresh Openings
+                        </button>
+                    </div>
                 </div>
 
                 {loading && (
@@ -964,7 +1244,9 @@ export default function HiringPage() {
                 {!loading && !error && jobs.length > 0 && (
                     <div className="mt-8 grid gap-5 md:grid-cols-2">
                         {jobs.map((job) => {
-                            const skills = Array.isArray(job.requiredSkills) ? job.requiredSkills : [];
+                            const skills = Array.isArray(job.requiredSkills)
+                                ? job.requiredSkills
+                                : [];
                             return (
                                 <article
                                     key={job._id || job.id || job.title}
@@ -980,7 +1262,8 @@ export default function HiringPage() {
                                                     {job.title}
                                                 </h2>
                                                 <p className="mt-0.5 text-xs text-slate-500">
-                                                    {job.department || 'Engineering'} · {job.locationType || 'Remote / Hybrid'}
+                                                    {job.department || 'Engineering'} ·{' '}
+                                                    {job.locationType || 'Remote / Hybrid'}
                                                 </p>
                                             </div>
                                             <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
@@ -1035,6 +1318,122 @@ export default function HiringPage() {
                 )}
             </div>
 
+            {/* Candidate Login / Registration Modal */}
+            {authModalOpen && (
+                <div
+                    onClick={() => !authLoading && setAuthModalOpen(false)}
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
+                    >
+                        <p className="text-xs font-semibold tracking-wider text-blue-600 uppercase">
+                            Candidate Portal Access
+                        </p>
+                        <h3 className="mt-1 text-xl font-bold text-slate-900">
+                            {authMode === 'login'
+                                ? 'Candidate Sign In'
+                                : 'Create Candidate Account'}
+                        </h3>
+                        <p className="mt-1 text-xs text-slate-500">
+                            Sign in with your email and password to book an interview slot and
+                            take your screening exam during your booked slot window.
+                        </p>
+
+                        {authError && (
+                            <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                                {authError}
+                            </div>
+                        )}
+
+                        <form onSubmit={handleCandidateAuthSubmit} className="mt-4 space-y-3">
+                            {authMode === 'register' && (
+                                <div>
+                                    <label className="block text-xs font-medium text-slate-700">
+                                        Full Name *
+                                    </label>
+                                    <input
+                                        required
+                                        type="text"
+                                        value={authName}
+                                        onChange={(e) => setAuthName(e.target.value)}
+                                        placeholder="Your full name"
+                                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                                    />
+                                </div>
+                            )}
+
+                            <div>
+                                <label className="block text-xs font-medium text-slate-700">
+                                    Email Address *
+                                </label>
+                                <input
+                                    required
+                                    type="email"
+                                    value={authEmail}
+                                    onChange={(e) => setAuthEmail(e.target.value)}
+                                    placeholder="candidate@example.com"
+                                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-medium text-slate-700">
+                                    Password *
+                                </label>
+                                <input
+                                    required
+                                    type="password"
+                                    minLength={6}
+                                    value={authPassword}
+                                    onChange={(e) => setAuthPassword(e.target.value)}
+                                    placeholder="At least 6 characters"
+                                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                                />
+                            </div>
+
+                            <div className="flex items-center justify-between pt-2">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setAuthError('');
+                                        setAuthMode((m) => (m === 'login' ? 'register' : 'login'));
+                                    }}
+                                    className="text-xs font-semibold text-blue-600 hover:underline"
+                                >
+                                    {authMode === 'login'
+                                        ? 'New candidate? Register password'
+                                        : 'Already have an account? Sign in'}
+                                </button>
+
+                                <div className="flex gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={authLoading}
+                                        onClick={() => setAuthModalOpen(false)}
+                                        className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={authLoading}
+                                        className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                                    >
+                                        {authLoading
+                                            ? 'Please wait...'
+                                            : authMode === 'login'
+                                                ? 'Sign In'
+                                                : 'Register & Continue'}
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
             {/* Role Details Modal */}
             {selectedJob && (
                 <div
@@ -1055,8 +1454,9 @@ export default function HiringPage() {
                                     {selectedJob.title}
                                 </h3>
                                 <p className="mt-1 text-xs text-slate-500">
-                                    Experience: {selectedJob.experienceLevel || 'Not specified'} · Screening:{' '}
-                                    {selectedJob.totalQuestions || 25} MCQs ({selectedJob.durationMinutes || 45} mins, cutoff{' '}
+                                    Experience: {selectedJob.experienceLevel || 'Not specified'} ·
+                                    Screening: {selectedJob.totalQuestions || 25} MCQs (
+                                    {selectedJob.durationMinutes || 45} mins, cutoff{' '}
                                     {selectedJob.passingScore ?? 18})
                                 </p>
                             </div>
@@ -1089,23 +1489,24 @@ export default function HiringPage() {
                             </p>
                         </div>
 
-                        {Array.isArray(selectedJob.requiredSkills) && selectedJob.requiredSkills.length > 0 && (
-                            <div className="mt-5">
-                                <h4 className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
-                                    Required Skills
-                                </h4>
-                                <div className="mt-2 flex flex-wrap gap-1.5">
-                                    {selectedJob.requiredSkills.map((skill, idx) => (
-                                        <span
-                                            key={idx}
-                                            className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700"
-                                        >
-                                            {skill}
-                                        </span>
-                                    ))}
+                        {Array.isArray(selectedJob.requiredSkills) &&
+                            selectedJob.requiredSkills.length > 0 && (
+                                <div className="mt-5">
+                                    <h4 className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
+                                        Required Skills
+                                    </h4>
+                                    <div className="mt-2 flex flex-wrap gap-1.5">
+                                        {selectedJob.requiredSkills.map((skill, idx) => (
+                                            <span
+                                                key={idx}
+                                                className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700"
+                                            >
+                                                {skill}
+                                            </span>
+                                        ))}
+                                    </div>
                                 </div>
-                            </div>
-                        )}
+                            )}
 
                         <div className="mt-6 flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
                             <button
@@ -1117,7 +1518,7 @@ export default function HiringPage() {
                             </button>
                             <button
                                 type="button"
-                                onClick={() => handleOpenSetup(selectedJob)}
+                                onClick={() => handleRequestScreeningSetup(selectedJob)}
                                 className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
                             >
                                 Start Screening Setup
@@ -1127,10 +1528,10 @@ export default function HiringPage() {
                 </div>
             )}
 
-            {/* Candidate Setup + OTP + Resume + 9:00 AM - 5:00 PM Slot Booking Modal */}
+            {/* Candidate Setup + OTP + Resume + Slot Booking Modal */}
             {setupJob && (
                 <div
-                    onClick={() => !startingExam && setSetupJob(null)}
+                    onClick={() => !startingExam && !bookingSlotOnly && setSetupJob(null)}
                     className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
                 >
                     <div
@@ -1140,9 +1541,13 @@ export default function HiringPage() {
                         <p className="text-xs font-semibold tracking-wider text-blue-600 uppercase">
                             Slot Booking &amp; Screening Setup
                         </p>
-                        <h3 className="mt-1 text-xl font-bold text-slate-900">{setupJob.title}</h3>
+                        <h3 className="mt-1 text-xl font-bold text-slate-900">
+                            {setupJob.title}
+                        </h3>
                         <p className="mt-1 text-xs text-slate-500">
-                            Verify email via OTP, upload resume (PDF/DOC/DOCX), and select a 1-hour slot (9:00 AM – 5:00 PM). Max 2 proctoring warnings (3rd violation auto-submits).
+                            Verify email via OTP, upload resume (PDF/DOC/DOCX), and book a
+                            1-hour slot (9:00 AM – 5:00 PM). Candidates can take the exam only
+                            during their booked slot window.
                         </p>
 
                         {setupError && (
@@ -1154,161 +1559,240 @@ export default function HiringPage() {
                         {otpNotice && (
                             <div
                                 className={`mt-3 rounded-lg border px-3 py-2 text-xs ${otpVerified
-                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                                    : 'border-blue-200 bg-blue-50 text-blue-900'
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                                        : 'border-blue-200 bg-blue-50 text-blue-900'
                                     }`}
                             >
                                 {otpNotice}
                             </div>
                         )}
 
-                        <form onSubmit={handleStartScreening} className="mt-4 space-y-3">
-                            <div>
-                                <label className="block text-xs font-medium text-slate-700">Full Name *</label>
-                                <input
-                                    required
-                                    type="text"
-                                    value={candidateName}
-                                    onChange={(e) => setCandidateName(e.target.value)}
-                                    placeholder="Enter your full name"
-                                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                                />
-                            </div>
+                        {activeBookingGate ? (
+                            <div className="mt-4 space-y-4">
+                                <div
+                                    className={`rounded-xl border p-4 text-xs space-y-2 ${activeBookingGate.windowCheck.allowed
+                                            ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                                            : 'border-amber-200 bg-amber-50 text-amber-950'
+                                        }`}
+                                >
+                                    <p className="font-bold text-sm">Slot Booked &amp; Confirmed</p>
+                                    <p>
+                                        Candidate: <strong>{activeBookingGate.candidateName}</strong>{' '}
+                                        ({activeBookingGate.candidateEmail})
+                                    </p>
+                                    <p>
+                                        Booked Slot: <strong>{activeBookingGate.slotDate}</strong> ·{' '}
+                                        <strong>{activeBookingGate.slotLabel}</strong>
+                                    </p>
+                                    <p className="pt-1 font-medium">
+                                        {activeBookingGate.windowCheck.message}
+                                    </p>
+                                </div>
 
-                            <div>
-                                <label className="block text-xs font-medium text-slate-700">
-                                    Email Address * {otpVerified && <span className="text-emerald-700 font-semibold">(Verified)</span>}
-                                </label>
-                                <div className="mt-1 flex gap-2">
-                                    <input
-                                        required
-                                        type="email"
-                                        value={candidateEmail}
-                                        onChange={(e) => handleEmailChange(e.target.value)}
-                                        placeholder="you@example.com"
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                                    />
+                                <div className="flex justify-between gap-2 pt-2">
                                     <button
                                         type="button"
-                                        disabled={sendingOtp || !candidateEmail.trim()}
-                                        onClick={handleSendOtp}
-                                        className="shrink-0 rounded-lg border border-blue-600 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                                        disabled={startingExam}
+                                        onClick={() => setBookedSlotGate(null)}
+                                        className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                                     >
-                                        {sendingOtp ? 'Sending...' : otpSent ? 'Resend OTP' : 'Send OTP'}
+                                        Change Slot
                                     </button>
-                                </div>
-                            </div>
 
-                            {otpSent && !otpVerified && (
-                                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                                    <label className="block text-xs font-medium text-slate-700">
-                                        Enter 6-Digit OTP *
-                                    </label>
-                                    <div className="mt-1.5 flex gap-2">
-                                        <input
-                                            type="text"
-                                            maxLength={6}
-                                            value={otpInput}
-                                            onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
-                                            placeholder="123456"
-                                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm tracking-widest"
-                                        />
+                                    <div className="flex gap-2">
                                         <button
                                             type="button"
-                                            disabled={verifyingOtp || otpInput.length < 4}
-                                            onClick={handleVerifyOtp}
-                                            className="shrink-0 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                            disabled={startingExam}
+                                            onClick={() => setSetupJob(null)}
+                                            className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                                         >
-                                            {verifyingOtp ? 'Verifying...' : 'Verify OTP'}
+                                            Close
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={
+                                                startingExam || !activeBookingGate.windowCheck.allowed
+                                            }
+                                            onClick={handleBeginExamInSlot}
+                                            className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                        >
+                                            {startingExam
+                                                ? 'Generating Questions...'
+                                                : activeBookingGate.windowCheck.allowed
+                                                    ? 'Begin MCQ Exam Now'
+                                                    : 'Exam Locked (Outside Slot Window)'}
                                         </button>
                                     </div>
                                 </div>
-                            )}
-
-                            <div className="grid sm:grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block text-xs font-medium text-slate-700">
-                                        Phone Number
-                                    </label>
-                                    <input
-                                        type="tel"
-                                        value={candidatePhone}
-                                        onChange={(e) => setCandidatePhone(e.target.value)}
-                                        placeholder="+91 98765 43210"
-                                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                                    />
-                                </div>
-
-                                <div>
-                                    <label className="block text-xs font-medium text-slate-700">
-                                        Resume / CV (PDF, DOC, DOCX)
-                                    </label>
-                                    <input
-                                        type="file"
-                                        accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                                        onChange={(e) => setResumeFile(e.target.files?.[0] || null)}
-                                        className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-200"
-                                    />
-                                    {resumeFile && (
-                                        <p className="mt-1 truncate text-[11px] text-slate-600">
-                                            Selected: <strong>{resumeFile.name}</strong>
-                                        </p>
-                                    )}
-                                </div>
                             </div>
-
-                            <div className="grid sm:grid-cols-2 gap-3">
+                        ) : (
+                            <form onSubmit={handleBookSlot} className="mt-4 space-y-3">
                                 <div>
                                     <label className="block text-xs font-medium text-slate-700">
-                                        Interview Date *
+                                        Full Name *
                                     </label>
                                     <input
                                         required
-                                        type="date"
-                                        min={getTodayDateString()}
-                                        value={slotDate}
-                                        onChange={(e) => handleSlotDateChange(e.target.value)}
+                                        type="text"
+                                        value={candidateName}
+                                        onChange={(e) => setCandidateName(e.target.value)}
+                                        placeholder="Enter your full name"
                                         className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                                     />
                                 </div>
 
                                 <div>
                                     <label className="block text-xs font-medium text-slate-700">
-                                        1-Hour Slot (9 AM – 5 PM) *
+                                        Email Address *{' '}
+                                        {otpVerified && (
+                                            <span className="text-emerald-700 font-semibold">
+                                                (Verified)
+                                            </span>
+                                        )}
                                     </label>
-                                    <select
-                                        disabled={loadingSlots}
-                                        value={selectedSlot}
-                                        onChange={(e) => setSelectedSlot(e.target.value)}
-                                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                                    >
-                                        {slots.map((s) => (
-                                            <option key={s.slotLabel} value={s.slotLabel} disabled={s.booked}>
-                                                {s.slotLabel} {s.booked ? '(Booked)' : ''}
-                                            </option>
-                                        ))}
-                                    </select>
+                                    <div className="mt-1 flex gap-2">
+                                        <input
+                                            required
+                                            type="email"
+                                            value={candidateEmail}
+                                            onChange={(e) => handleEmailChange(e.target.value)}
+                                            placeholder="you@example.com"
+                                            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                                        />
+                                        <button
+                                            type="button"
+                                            disabled={sendingOtp || !candidateEmail.trim()}
+                                            onClick={handleSendOtp}
+                                            className="shrink-0 rounded-lg border border-blue-600 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                                        >
+                                            {sendingOtp
+                                                ? 'Sending...'
+                                                : otpSent
+                                                    ? 'Resend OTP'
+                                                    : 'Send OTP'}
+                                        </button>
+                                    </div>
                                 </div>
-                            </div>
 
-                            <div className="flex justify-end gap-2 pt-3">
-                                <button
-                                    type="button"
-                                    disabled={startingExam}
-                                    onClick={() => setSetupJob(null)}
-                                    className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                                >
-                                    Cancel
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={startingExam}
-                                    className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
-                                >
-                                    {startingExam ? 'Generating Questions...' : 'Book Slot & Begin'}
-                                </button>
-                            </div>
-                        </form>
+                                {otpSent && !otpVerified && (
+                                    <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3">
+                                        <label className="block text-xs font-semibold text-slate-800">
+                                            Enter 6-Digit OTP *
+                                        </label>
+                                        <div className="mt-1.5 flex gap-2">
+                                            <input
+                                                type="text"
+                                                maxLength={6}
+                                                value={otpInput}
+                                                onChange={(e) =>
+                                                    setOtpInput(e.target.value.replace(/\D/g, ''))
+                                                }
+                                                placeholder="Enter 6-digit OTP"
+                                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm tracking-widest"
+                                            />
+                                            <button
+                                                type="button"
+                                                disabled={verifyingOtp || otpInput.length < 4}
+                                                onClick={handleVerifyOtp}
+                                                className="shrink-0 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                            >
+                                                {verifyingOtp ? 'Verifying...' : 'Verify OTP'}
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+
+                                <div className="grid sm:grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block text-xs font-medium text-slate-700">
+                                            Phone Number
+                                        </label>
+                                        <input
+                                            type="tel"
+                                            value={candidatePhone}
+                                            onChange={(e) => setCandidatePhone(e.target.value)}
+                                            placeholder="+91 98765 43210"
+                                            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-medium text-slate-700">
+                                            Resume / CV (PDF, DOC, DOCX)
+                                        </label>
+                                        <input
+                                            type="file"
+                                            accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                            onChange={(e) =>
+                                                setResumeFile(e.target.files?.[0] || null)
+                                            }
+                                            className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-200"
+                                        />
+                                        {resumeFile && (
+                                            <p className="mt-1 truncate text-[11px] text-slate-600">
+                                                Selected: <strong>{resumeFile.name}</strong>
+                                            </p>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="grid sm:grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block text-xs font-medium text-slate-700">
+                                            Interview Date *
+                                        </label>
+                                        <input
+                                            required
+                                            type="date"
+                                            min={getTodayDateString()}
+                                            value={slotDate}
+                                            onChange={(e) => handleSlotDateChange(e.target.value)}
+                                            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-medium text-slate-700">
+                                            1-Hour Slot (9 AM – 5 PM) *
+                                        </label>
+                                        <select
+                                            disabled={loadingSlots}
+                                            value={selectedSlot}
+                                            onChange={(e) => setSelectedSlot(e.target.value)}
+                                            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                                        >
+                                            {slots.map((s) => (
+                                                <option
+                                                    key={s.slotLabel}
+                                                    value={s.slotLabel}
+                                                    disabled={s.booked}
+                                                >
+                                                    {s.slotLabel} {s.booked ? '(Booked)' : ''}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <div className="flex justify-end gap-2 pt-3">
+                                    <button
+                                        type="button"
+                                        disabled={bookingSlotOnly}
+                                        onClick={() => setSetupJob(null)}
+                                        className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={bookingSlotOnly}
+                                        className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                                    >
+                                        {bookingSlotOnly ? 'Booking Slot...' : 'Book Slot'}
+                                    </button>
+                                </div>
+                            </form>
+                        )}
                     </div>
                 </div>
             )}

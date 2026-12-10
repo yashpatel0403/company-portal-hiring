@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import api from '../api/axios';
 
 export default function ProtectedRoute() {
+  const location = useLocation();
   const [status, setStatus] = useState('checking'); // 'checking' | 'authorized' | 'unauthorized'
 
   useEffect(() => {
@@ -13,6 +14,8 @@ export default function ProtectedRoute() {
     }
 
     let active = true;
+    setStatus('checking');
+
     api
       .get('/auth/me')
       .then((res) => {
@@ -20,17 +23,20 @@ export default function ProtectedRoute() {
         if (res.data?.user?.role === 'admin') {
           setStatus('authorized');
         } else {
+          localStorage.removeItem('token');
           setStatus('unauthorized');
         }
       })
       .catch(() => {
-        if (active) setStatus('unauthorized');
+        if (!active) return;
+        localStorage.removeItem('token');
+        setStatus('unauthorized');
       });
 
     return () => {
       active = false;
     };
-  }, []);
+  }, [location.pathname]);
 
   if (status === 'checking') {
     return (
@@ -41,7 +47,7 @@ export default function ProtectedRoute() {
   }
 
   if (status === 'unauthorized') {
-    return <Navigate to="/admin/login" replace />;
+    return <Navigate to="/admin/login" state={{ from: location }} replace />;
   }
 
   return <Outlet />;

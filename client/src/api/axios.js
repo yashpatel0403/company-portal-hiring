@@ -8,7 +8,6 @@ const api = axios.create({
   },
 });
 
-// Attach stored token to outgoing requests
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('token');
@@ -20,14 +19,17 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Handle 401 unauthorized responses cleanly
 api.interceptors.response.use(
   (response) => response,
   (error) => {
     const status = error?.response?.status;
     const requestUrl = error?.config?.url || '';
 
-    if (status === 401 && !requestUrl.includes('/auth/login')) {
+    if (
+      status === 401 &&
+      !requestUrl.includes('/auth/login') &&
+      !requestUrl.includes('/auth/verify-otp')
+    ) {
       localStorage.removeItem('token');
       if (
         window.location.pathname.startsWith('/admin') &&

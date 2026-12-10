@@ -3,7 +3,9 @@ const mongoose = require('mongoose');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const jwt = require('jsonwebtoken');
 const multer = require('multer');
+const User = require('../models/User');
 const JobPosting = require('../models/JobPosting');
 const McqQuestion = require('../models/McqQuestion');
 const ScreeningAttempt = require('../models/ScreeningAttempt');
@@ -29,6 +31,63 @@ const HOURLY_SLOTS_9_TO_5 = [
     '03:00 PM - 04:00 PM',
     '04:00 PM - 05:00 PM',
 ];
+
+function parseSlotWindow(dateStr, slotLabel) {
+    if (!dateStr || !slotLabel || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        return null;
+    }
+    const parts = slotLabel.split(' - ');
+    if (parts.length !== 2) return null;
+
+    const toDateWith12h = (time12h) => {
+        const match = time12h.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+        if (!match) return null;
+        let hours = Number(match[1]);
+        const minutes = Number(match[2]);
+        const meridian = match[3].toUpperCase();
+        if (meridian === 'PM' && hours !== 12) hours += 12;
+        if (meridian === 'AM' && hours === 12) hours = 0;
+
+        const [y, m, d] = dateStr.split('-').map(Number);
+        return new Date(y, m - 1, d, hours, minutes, 0, 0);
+    };
+
+    const start = toDateWith12h(parts[0]);
+    const end = toDateWith12h(parts[1]);
+    if (!start || !end) return null;
+    return { start, end };
+}
+
+function checkBookedSlotWindow(dateStr, slotLabel, nowMs = Date.now()) {
+    if (process.env.ALLOW_EXAM_OUTSIDE_SLOT_WINDOW === 'true') {
+        return { allowed: true };
+    }
+    const win = parseSlotWindow(dateStr, slotLabel);
+    if (!win) {
+        return { allowed: false, message: 'Invalid booked slot date or time.' };
+    }
+    if (nowMs < win.start.getTime()) {
+        return {
+            allowed: false,
+            message: `Your booked slot (${slotLabel} on ${dateStr}) has not started yet. You can only take the exam during your booked slot time.`,
+        };
+    }
+    if (nowMs > win.end.getTime()) {
+        return {
+            allowed: false,
+            message: `Your booked slot window (${slotLabel} on ${dateStr}) has already ended. Please book a new slot to take the exam.`,
+        };
+    }
+    return { allowed: true };
+}
+
+function signCandidateToken(userId) {
+    return jwt.sign(
+        { id: userId, role: 'candidate' },
+        process.env.JWT_SECRET || 'novastack_dev_secret',
+        { expiresIn: '2d' }
+    );
+}
 
 // Ensure resume upload directory exists
 const resumeUploadDir = path.join(__dirname, '..', '..', 'uploads', 'resumes');
@@ -515,6 +574,88 @@ async function generateUniqueCandidateQuestions(job, targetCount = 25, seedTag =
     return uniqueQuestions.slice(0, targetCount);
 }
 
+// POST /api/screening/candidate/register
+router.post('/candidate/register', async (req, res, next) => {
+    try {
+        const name = String(req.body?.name || '').trim();
+        const email = String(req.body?.email || '').trim().toLowerCase();
+        const password = String(req.body?.password || '');
+
+        if (!name || !email || password.length < 6) {
+            return res.status(400).json({
+                success: false,
+                message: 'Name, valid email, and password (at least 6 characters) are required.',
+            });
+        }
+
+        const existing = await User.findOne({ email });
+        if (existing) {
+            return res.status(409).json({
+                success: false,
+                message: 'An account with this email already exists. Please sign in.',
+            });
+        }
+
+        const user = await User.create({
+            name,
+            email,
+            password,
+            role: 'candidate',
+        });
+
+        const token = signCandidateToken(user._id);
+        return res.status(201).json({
+            success: true,
+            token,
+            user: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                role: user.role,
+            },
+        });
+    } catch (err) {
+        next(err);
+    }
+});
+
+// POST /api/screening/candidate/login
+router.post('/candidate/login', async (req, res, next) => {
+    try {
+        const email = String(req.body?.email || '').trim().toLowerCase();
+        const password = String(req.body?.password || '');
+
+        if (!email || !password) {
+            return res.status(400).json({
+                success: false,
+                message: 'Email and password are required.',
+            });
+        }
+
+        const user = await User.findOne({ email }).select('+password');
+        if (!user || !(await user.matchPassword(password))) {
+            return res.status(401).json({
+                success: false,
+                message: 'Invalid candidate email or password.',
+            });
+        }
+
+        const token = signCandidateToken(user._id);
+        return res.json({
+            success: true,
+            token,
+            user: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                role: user.role,
+            },
+        });
+    } catch (err) {
+        next(err);
+    }
+});
+
 // POST /api/screening/send-otp
 router.post('/send-otp', async (req, res, next) => {
     try {
@@ -543,7 +684,6 @@ router.post('/send-otp', async (req, res, next) => {
             jobTitle,
         });
 
-        // If SMTP is not configured in local dev, include devOtp so testing still works easily
         const isDevFallback = Boolean(mailRes?.skipped);
 
         return res.json({
@@ -632,8 +772,8 @@ router.get('/slots', async (req, res, next) => {
     }
 });
 
-// POST /api/screening/start (supports multipart/form-data with optional resume file)
-router.post('/start', resumeUpload.single('resume'), async (req, res, next) => {
+// POST /api/screening/book-slot - Book a slot & send confirmation/calendar invite
+router.post('/book-slot', resumeUpload.single('resume'), async (req, res, next) => {
     try {
         const jobId = String(req.body?.jobId || '').trim();
         const candidateName = String(req.body?.candidateName || '').trim();
@@ -650,13 +790,13 @@ router.post('/start', resumeUpload.single('resume'), async (req, res, next) => {
         if (!candidateName || !candidateEmail) {
             return res.status(400).json({
                 success: false,
-                message: 'Please enter your full name and email to start the screening.',
+                message: 'Please enter your full name and email.',
             });
         }
         if (!isEmailVerifiedInStore(candidateEmail)) {
             return res.status(400).json({
                 success: false,
-                message: 'Please verify your email address with OTP before starting.',
+                message: 'Please verify your email address with OTP before booking a slot.',
             });
         }
         if (!/^\d{4}-\d{2}-\d{2}$/.test(slotDate) || !HOURLY_SLOTS_9_TO_5.includes(slotLabel)) {
@@ -682,11 +822,136 @@ router.post('/start', resumeUpload.single('resume'), async (req, res, next) => {
         if (alreadyBooked) {
             return res.status(409).json({
                 success: false,
-                message: `Slot "${slotLabel}" on ${slotDate} is already booked by another candidate. Please pick another slot.`,
+                message: `Slot "${slotLabel}" on ${slotDate} is already booked by another candidate.`,
             });
         }
 
         const resumeUrl = req.file ? `/uploads/resumes/${req.file.filename}` : '';
+        const totalQuestions = Number(job.totalQuestions) || 25;
+        const durationMinutes = Number(job.durationMinutes) || 45;
+        const passingScore = Number(job.passingScore) || 18;
+
+        const bookingDoc = await ScreeningAttempt.create({
+            jobId: job._id,
+            candidateName,
+            candidateEmail,
+            candidatePhone,
+            resumeUrl,
+            isEmailVerified: true,
+            bookedSlot: { date: slotDate, slotLabel },
+            status: 'slot_booked',
+            questions: [],
+            answers: {},
+            totalQuestions,
+            passingScore,
+        });
+
+        const originHeader = req.get('origin');
+        const assessmentUrl = originHeader
+            ? `${originHeader}/hiring`
+            : process.env.CLIENT_URL
+                ? `${process.env.CLIENT_URL}/hiring`
+                : 'http://localhost:5173/hiring';
+
+        const calendarBundle = buildCalendarBundle({
+            attemptId: bookingDoc._id,
+            candidateName: bookingDoc.candidateName,
+            candidateEmail: bookingDoc.candidateEmail,
+            jobTitle: job.title,
+            slotDate,
+            slotLabel,
+            durationMinutes,
+            totalQuestions,
+            passingScore,
+            assessmentUrl,
+        });
+
+        try {
+            await sendScreeningConfirmationEmail({
+                candidateName: bookingDoc.candidateName,
+                candidateEmail: bookingDoc.candidateEmail,
+                candidatePhone: bookingDoc.candidatePhone,
+                jobTitle: job.title,
+                slotDate,
+                slotLabel,
+                durationMinutes,
+                totalQuestions,
+                passingScore,
+                assessmentUrl,
+                calendarBundle,
+            });
+        } catch (mailErr) {
+            console.error('Failed to send screening confirmation email:', mailErr.message);
+        }
+
+        return res.status(201).json({
+            success: true,
+            message: 'Interview slot booked successfully.',
+            data: {
+                attemptId: bookingDoc._id,
+                jobId: job._id,
+                jobTitle: job.title,
+                candidateName: bookingDoc.candidateName,
+                candidateEmail: bookingDoc.candidateEmail,
+                candidatePhone: bookingDoc.candidatePhone,
+                resumeUrl: bookingDoc.resumeUrl,
+                slotDate,
+                slotLabel,
+            },
+        });
+    } catch (err) {
+        next(err);
+    }
+});
+
+// POST /api/screening/start - Enforces booked slot window & generates MCQ session
+router.post('/start', resumeUpload.single('resume'), async (req, res, next) => {
+    try {
+        const attemptIdParam = String(req.body?.attemptId || '').trim();
+        const jobId = String(req.body?.jobId || '').trim();
+        const candidateName = String(req.body?.candidateName || '').trim();
+        const candidateEmail = String(req.body?.candidateEmail || '')
+            .trim()
+            .toLowerCase();
+        const candidatePhone = String(req.body?.candidatePhone || '').trim();
+        const slotDate = String(req.body?.slotDate || '').trim();
+        const slotLabel = String(req.body?.slotLabel || '').trim();
+
+        if (!mongoose.Types.ObjectId.isValid(jobId)) {
+            return res.status(400).json({ success: false, message: 'Invalid job ID.' });
+        }
+        if (!candidateName || !candidateEmail) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please enter your full name and email to start the screening.',
+            });
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(slotDate) || !HOURLY_SLOTS_9_TO_5.includes(slotLabel)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please select a valid 1-hour interview slot between 9:00 AM and 5:00 PM.',
+            });
+        }
+
+        const windowCheck = checkBookedSlotWindow(slotDate, slotLabel);
+        if (!windowCheck.allowed) {
+            return res.status(403).json({
+                success: false,
+                message: windowCheck.message,
+            });
+        }
+
+        const job = await JobPosting.findOne({ _id: jobId, isActive: true });
+        if (!job) {
+            return res.status(404).json({
+                success: false,
+                message: 'This job posting is not active or does not exist.',
+            });
+        }
+
+        const resumeUrl = req.file
+            ? `/uploads/resumes/${req.file.filename}`
+            : String(req.body?.resumeUrl || '').trim();
         const totalQuestions = Number(job.totalQuestions) || 25;
         const durationMinutes = Number(job.durationMinutes) || 45;
         const passingScore = Number(job.passingScore) || 18;
@@ -701,22 +966,62 @@ router.post('/start', resumeUpload.single('resume'), async (req, res, next) => {
         const now = new Date();
         const expiresAt = new Date(now.getTime() + durationMinutes * 60 * 1000);
 
-        const attempt = await ScreeningAttempt.create({
-            jobId: job._id,
-            candidateName,
-            candidateEmail,
-            candidatePhone,
-            resumeUrl,
-            isEmailVerified: true,
-            bookedSlot: { date: slotDate, slotLabel },
-            status: 'in_progress',
-            startedAt: now,
-            expiresAt,
-            questions: generatedQuestions,
-            answers: {},
-            totalQuestions: generatedQuestions.length,
-            passingScore,
-        });
+        let attempt = null;
+        if (attemptIdParam && mongoose.Types.ObjectId.isValid(attemptIdParam)) {
+            attempt = await ScreeningAttempt.findById(attemptIdParam);
+        }
+
+        if (attempt) {
+            if (attempt.status === 'submitted') {
+                return res.status(400).json({
+                    success: false,
+                    message: 'This assessment has already been submitted.',
+                });
+            }
+            attempt.candidateName = candidateName;
+            attempt.candidateEmail = candidateEmail;
+            attempt.candidatePhone = candidatePhone || attempt.candidatePhone;
+            if (resumeUrl) attempt.resumeUrl = resumeUrl;
+            attempt.isEmailVerified = true;
+            attempt.bookedSlot = { date: slotDate, slotLabel };
+            attempt.status = 'in_progress';
+            attempt.startedAt = now;
+            attempt.expiresAt = expiresAt;
+            attempt.questions = generatedQuestions;
+            attempt.answers = {};
+            attempt.totalQuestions = generatedQuestions.length;
+            attempt.passingScore = passingScore;
+            await attempt.save();
+        } else {
+            const alreadyBooked = await ScreeningAttempt.findOne({
+                jobId: job._id,
+                'bookedSlot.date': slotDate,
+                'bookedSlot.slotLabel': slotLabel,
+            });
+            if (alreadyBooked) {
+                return res.status(409).json({
+                    success: false,
+                    message: `Slot "${slotLabel}" on ${slotDate} is already booked by another candidate.`,
+                });
+            }
+
+            attempt = await ScreeningAttempt.create({
+                jobId: job._id,
+                candidateName,
+                candidateEmail,
+                candidatePhone,
+                resumeUrl,
+                isEmailVerified: true,
+                bookedSlot: { date: slotDate, slotLabel },
+                status: 'in_progress',
+                startedAt: now,
+                expiresAt,
+                questions: generatedQuestions,
+                answers: {},
+                totalQuestions: generatedQuestions.length,
+                passingScore,
+            });
+        }
 
         const originHeader = req.get('origin');
         const assessmentUrl = originHeader
@@ -737,26 +1042,6 @@ router.post('/start', resumeUpload.single('resume'), async (req, res, next) => {
             passingScore: attempt.passingScore,
             assessmentUrl,
         });
-
-        let emailStatus = { sent: false, previewed: true };
-        try {
-            emailStatus = await sendScreeningConfirmationEmail({
-                candidateName: attempt.candidateName,
-                candidateEmail: attempt.candidateEmail,
-                candidatePhone: attempt.candidatePhone,
-                jobTitle: job.title,
-                slotDate,
-                slotLabel,
-                durationMinutes,
-                totalQuestions: attempt.totalQuestions,
-                passingScore: attempt.passingScore,
-                assessmentUrl,
-                calendarBundle,
-            });
-        } catch (mailErr) {
-            console.error('Failed to send screening confirmation email:', mailErr.message);
-            emailStatus = { sent: false, error: mailErr.message };
-        }
 
         const safeQuestions = attempt.questions.map((q, idx) => ({
             index: idx,
@@ -784,7 +1069,6 @@ router.post('/start', resumeUpload.single('resume'), async (req, res, next) => {
                     googleCalendarUrl: calendarBundle.googleCalendarUrl,
                     outlookCalendarUrl: calendarBundle.outlookCalendarUrl,
                 },
-                emailStatus,
                 startedAt: attempt.startedAt,
                 expiresAt: attempt.expiresAt,
                 durationMinutes,
@@ -799,7 +1083,7 @@ router.post('/start', resumeUpload.single('resume'), async (req, res, next) => {
     }
 });
 
-// POST /api/screening/:attemptId/progress - Save answers/visited indices in DB
+// POST /api/screening/:attemptId/progress
 router.post('/:attemptId/progress', async (req, res, next) => {
     try {
         const { attemptId } = req.params;
@@ -1014,7 +1298,7 @@ router.post('/:attemptId/submit', async (req, res, next) => {
     }
 });
 
-// POST /api/screening/attempts - Admin create candidate booking / screening record
+// POST /api/screening/attempts - Create candidate slot/screening record
 router.post('/attempts', async (req, res, next) => {
     try {
         const jobId = String(req.body?.jobId || '').trim();
@@ -1025,7 +1309,7 @@ router.post('/attempts', async (req, res, next) => {
         const candidatePhone = String(req.body?.candidatePhone || '').trim();
         const slotDate = String(req.body?.slotDate || '').trim();
         const slotLabel = String(req.body?.slotLabel || '').trim();
-        const statusInput = String(req.body?.status || 'in_progress').trim();
+        const statusInput = String(req.body?.status || 'slot_booked').trim();
         const passedInput = Boolean(req.body?.passed);
 
         if (!mongoose.Types.ObjectId.isValid(jobId)) {
@@ -1066,6 +1350,11 @@ router.post('/attempts', async (req, res, next) => {
         const passingScore = Number(job.passingScore) || 18;
         const now = new Date();
         const isSubmitted = statusInput === 'submitted';
+        const normalizedStatus = isSubmitted
+            ? 'submitted'
+            : statusInput === 'in_progress'
+                ? 'in_progress'
+                : 'slot_booked';
 
         const created = await ScreeningAttempt.create({
             jobId: job._id,
@@ -1073,13 +1362,16 @@ router.post('/attempts', async (req, res, next) => {
             candidateEmail,
             candidatePhone,
             bookedSlot: { date: slotDate, slotLabel },
-            status: isSubmitted ? 'submitted' : 'in_progress',
+            status: normalizedStatus,
             passed: isSubmitted ? passedInput : false,
             score: Number(req.body?.score) || 0,
             totalQuestions,
             passingScore,
-            startedAt: now,
-            expiresAt: new Date(now.getTime() + durationMinutes * 60 * 1000),
+            startedAt: normalizedStatus === 'in_progress' ? now : null,
+            expiresAt:
+                normalizedStatus === 'in_progress'
+                    ? new Date(now.getTime() + durationMinutes * 60 * 1000)
+                    : null,
             submittedAt: isSubmitted ? now : null,
             submissionReason: isSubmitted ? 'manual' : undefined,
             questions: [],
@@ -1092,7 +1384,7 @@ router.post('/attempts', async (req, res, next) => {
 
         return res.status(201).json({
             success: true,
-            message: 'Candidate record created.',
+            message: 'Candidate slot record created.',
             data: populated,
         });
     } catch (err) {
@@ -1100,7 +1392,7 @@ router.post('/attempts', async (req, res, next) => {
     }
 });
 
-// GET /api/screening/attempts - Admin list of all student applications & test records
+// GET /api/screening/attempts
 router.get('/attempts', async (req, res, next) => {
     try {
         const statusFilter = String(req.query?.status || '').trim();
@@ -1116,7 +1408,7 @@ router.get('/attempts', async (req, res, next) => {
             query.status = 'submitted';
             query.passed = false;
         } else if (statusFilter === 'in_progress') {
-            query.status = 'in_progress';
+            query.status = { $in: ['in_progress', 'slot_booked'] };
         }
 
         let attempts = await ScreeningAttempt.find(query)
@@ -1142,7 +1434,7 @@ router.get('/attempts', async (req, res, next) => {
     }
 });
 
-// GET /api/screening/attempts/:attemptId - Full response & proctoring audit for one candidate
+// GET /api/screening/attempts/:attemptId
 router.get('/attempts/:attemptId', async (req, res, next) => {
     try {
         const { attemptId } = req.params;
@@ -1164,7 +1456,7 @@ router.get('/attempts/:attemptId', async (req, res, next) => {
     }
 });
 
-// PATCH /api/screening/attempts/:attemptId - Update candidate details, slot, or shortlist status
+// PATCH /api/screening/attempts/:attemptId
 router.patch('/attempts/:attemptId', async (req, res, next) => {
     try {
         const { attemptId } = req.params;
@@ -1195,7 +1487,7 @@ router.patch('/attempts/:attemptId', async (req, res, next) => {
             }
         }
 
-        if (['in_progress', 'submitted'].includes(req.body?.status)) {
+        if (['slot_booked', 'in_progress', 'submitted'].includes(req.body?.status)) {
             attempt.status = req.body.status;
             if (req.body.status === 'submitted' && !attempt.submittedAt) {
                 attempt.submittedAt = new Date();
@@ -1236,7 +1528,7 @@ router.patch('/attempts/:attemptId', async (req, res, next) => {
 
         return res.json({
             success: true,
-            message: 'Candidate record updated.',
+            message: 'Candidate slot record updated.',
             data: updated,
         });
     } catch (err) {
@@ -1244,7 +1536,7 @@ router.patch('/attempts/:attemptId', async (req, res, next) => {
     }
 });
 
-// DELETE /api/screening/attempts/:attemptId - Delete a candidate record
+// DELETE /api/screening/attempts/:attemptId
 router.delete('/attempts/:attemptId', async (req, res, next) => {
     try {
         const { attemptId } = req.params;

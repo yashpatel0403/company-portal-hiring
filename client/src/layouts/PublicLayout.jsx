@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router-dom';
-import { Menu, X, ArrowUpRight } from 'lucide-react';
+import { Menu, X, ArrowUpRight, MapPin, Phone, Mail, Clock } from 'lucide-react';
 
 const navItems = [
   { label: 'Home', to: '/' },
@@ -33,8 +33,7 @@ export default function PublicLayout() {
                 to={item.to}
                 end={item.to === '/'}
                 className={({ isActive }) =>
-                  `transition-colors ${
-                    isActive ? 'text-[#2563EB] font-semibold' : 'text-slate-600 hover:text-slate-950'
+                  `transition-colors ${isActive ? 'text-[#2563EB] font-semibold' : 'text-slate-600 hover:text-slate-950'
                   }`
                 }
               >
@@ -69,8 +68,7 @@ export default function PublicLayout() {
                 end={item.to === '/'}
                 onClick={() => setMobileOpen(false)}
                 className={({ isActive }) =>
-                  `block py-2 px-3 rounded-lg text-sm font-medium ${
-                    isActive ? 'bg-blue-50 text-[#2563EB]' : 'text-slate-700 hover:bg-slate-50'
+                  `block py-2 px-3 rounded-lg text-sm font-medium ${isActive ? 'bg-blue-50 text-[#2563EB]' : 'text-slate-700 hover:bg-slate-50'
                   }`
                 }
               >
@@ -92,15 +90,71 @@ export default function PublicLayout() {
         <Outlet />
       </main>
 
-      <footer className="bg-white border-t border-slate-200 py-10 mt-16">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-slate-500">
-          <p className="font-mono-num">&copy; {new Date().getFullYear()} NovaStack Solutions. All rights reserved.</p>
-          <div className="flex items-center gap-6">
-            <Link to="/services" className="hover:text-slate-900">Services</Link>
-            <Link to="/portfolio" className="hover:text-slate-900">Portfolio</Link>
-            <Link to="/about" className="hover:text-slate-900">About Us</Link>
-            <Link to="/hiring" className="hover:text-slate-900">Hiring</Link>
-            <Link to="/contact" className="hover:text-slate-900">Contact</Link>
+      <footer className="bg-white border-t border-slate-200 pt-12 pb-8 mt-16">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-8 pb-8 border-b border-slate-200 text-sm">
+            <div className="space-y-3">
+              <Link to="/" className="inline-flex items-center gap-2 font-bold text-lg tracking-tight">
+                <span className="w-7 h-7 rounded-lg bg-[#2563EB] text-white flex items-center justify-center font-mono-num text-xs">
+                  NS
+                </span>
+                <span>
+                  NovaStack<span className="text-[#2563EB]">.</span>
+                </span>
+              </Link>
+              <p className="text-slate-600 leading-relaxed">
+                NovaStack Solutions builds reliable web platforms, mobile applications, cloud systems,
+                and AI-powered workflows.
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-900">
+                Company &amp; Contact
+              </h3>
+              <ul className="space-y-2 text-slate-600">
+                <li className="flex items-start gap-2">
+                  <MapPin className="w-4 h-4 text-[#2563EB] shrink-0 mt-0.5" />
+                  <span>SG Highway, Ahmedabad, Gujarat, India</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <Phone className="w-4 h-4 text-[#2563EB] shrink-0" />
+                  <a href="tel:+919876543210" className="hover:text-slate-950 font-mono-num">
+                    +91 98765 43210
+                  </a>
+                </li>
+                <li className="flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-[#2563EB] shrink-0" />
+                  <a href="mailto:hello@novastack.in" className="hover:text-slate-950">
+                    hello@novastack.in
+                  </a>
+                </li>
+                <li className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#2563EB] shrink-0" />
+                  <span>Mon – Sat: 9:00 AM – 6:00 PM IST</span>
+                </li>
+              </ul>
+            </div>
+
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-900">
+                Quick Links
+              </h3>
+              <div className="grid grid-cols-2 gap-2 text-slate-600">
+                <Link to="/services" className="hover:text-slate-950">Services</Link>
+                <Link to="/portfolio" className="hover:text-slate-950">Portfolio</Link>
+                <Link to="/about" className="hover:text-slate-950">About Us</Link>
+                <Link to="/hiring" className="hover:text-slate-950">Hiring</Link>
+                <Link to="/contact" className="hover:text-slate-950">Get a Quote</Link>
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+            <p className="font-mono-num">
+              &copy; {new Date().getFullYear()} NovaStack Solutions. All rights reserved.
+            </p>
+            <p>Built &amp; operated by NovaStack</p>
           </div>
         </div>
       </footer>

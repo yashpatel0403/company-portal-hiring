@@ -67,20 +67,20 @@ const screeningAttemptSchema = new mongoose.Schema(
         },
         status: {
             type: String,
-            enum: ['in_progress', 'submitted'],
-            default: 'in_progress',
+            enum: ['slot_booked', 'in_progress', 'submitted'],
+            default: 'slot_booked',
         },
         submissionReason: {
             type: String,
             enum: ['manual', 'timer_expired', 'proctoring_limit', null],
             default: null,
         },
-        startedAt: { type: Date, default: Date.now },
-        expiresAt: { type: Date, required: true },
+        startedAt: { type: Date, default: null },
+        expiresAt: { type: Date, default: null },
         submittedAt: { type: Date, default: null },
         questions: {
             type: [attemptQuestionSchema],
-            required: true,
+            default: [],
         },
         answers: {
             type: Map,

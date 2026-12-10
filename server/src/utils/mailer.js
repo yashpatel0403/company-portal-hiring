@@ -25,7 +25,7 @@ const sendInquiryNotification = async (inquiry) => {
         return;
     }
 
-    const recipient = process.env.ADMIN_NOTIFICATION_EMAIL || 'patelyashd0407@gmail.com';
+    const recipient = process.env.ADMIN_NOTIFICATION_EMAIL || user;
 
     const info = await transporter.sendMail({
         from: `"NovaStack Portal" <${user}>`,
@@ -49,6 +49,34 @@ const sendInquiryNotification = async (inquiry) => {
     });
 
     console.log('Inquiry email sent:', info.messageId);
+};
+
+const sendAdminOtpEmail = async ({ adminEmail, adminName, otpCode }) => {
+    const user = process.env.SMTP_USER;
+    const transporter = getTransporter();
+
+    if (!transporter) {
+        console.warn('SMTP_USER or SMTP_PASS missing in .env; skipping admin OTP email.');
+        return { sent: false, skipped: true };
+    }
+
+    const info = await transporter.sendMail({
+        from: `"NovaStack Security" <${user}>`,
+        to: adminEmail,
+        subject: `Admin Login Verification Code: ${otpCode}`,
+        text: `Hello ${adminName || 'Admin'}, your one-time login verification code is ${otpCode}. It expires in 10 minutes.`,
+        html: `
+      <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #0f172a; max-width: 520px;">
+        <h2 style="color: #2563eb; margin-bottom: 8px;">NovaStack Admin Login OTP</h2>
+        <p>Hello <strong>${adminName || 'Admin'}</strong>,</p>
+        <p>Enter this 6-digit verification code to complete your sign-in to the Admin Console:</p>
+        <p style="font-size: 26px; font-weight: bold; letter-spacing: 6px; background: #f1f5f9; padding: 12px 18px; display: inline-block; border-radius: 8px; margin: 8px 0;">${otpCode}</p>
+        <p style="font-size: 12px; color: #475569;">This code expires in 10 minutes. If you did not attempt to log in, please ignore this email.</p>
+      </div>
+    `,
+    });
+
+    return { sent: true, messageId: info.messageId };
 };
 
 const sendOtpEmail = async ({ candidateEmail, otpCode, jobTitle }) => {
@@ -245,6 +273,7 @@ const sendScreeningResultEmail = async ({
 
 module.exports = {
     sendInquiryNotification,
+    sendAdminOtpEmail,
     sendOtpEmail,
     sendScreeningConfirmationEmail,
     sendScreeningResultEmail,
